@@ -11,7 +11,7 @@ pub(crate) mod symbol;
 use lopdf::{Document, Object, Stream, Dictionary, content::{Operation, Content}};
 
 use crate::color::TextColor;
-use crate::fonts::{embed_fonts, MONTSERRAT_BOLD_TTF};
+use crate::fonts::{embed_fonts, finalize_font_subsets, MONTSERRAT_BOLD_TTF};
 use crate::geometry::CardLayout;
 use crate::measure::{measure_stroked_paths, PathMetrics};
 use crate::options::Options;
@@ -557,6 +557,7 @@ pub fn generate_pdf(csv_data: Option<&str>, background_bytes: &[u8], contour_bac
     // Load CSV
     let csv_data = csv_data.ok_or("csv data is required unless contour is set")?;
     let (card_ids, text_overflow) = cards::build_card_xobjects(&mut doc, csv_data, opts, &embedded_fonts, &layout, &[bg_form_id])?;
+    finalize_font_subsets(&mut doc, &embedded_fonts, &card_ids)?;
 
     // "Minimal" mode: tile the host page with contour-box cells and crop each card's
     // full-size content down to the contour window, so the page shrinks to the contour
@@ -799,6 +800,10 @@ pub fn generate_pdf_multi_background(csv_data: Option<&str>, background_bytes: &
         }
 
         let run_doc = Document::load_mem(&out.pdf)?;
+        // A CFF font in a run needs the joined file to say PDF 1.6 too.
+        if run_doc.version > combined.version {
+            combined.version = run_doc.version.clone();
+        }
         crate::pdf_import::append_pages(&mut combined, &run_doc)?;
     }
 
@@ -1005,6 +1010,7 @@ pub fn generate_pdf_sequential_background(csv_data: Option<&str>, background_byt
 
     let csv_data = csv_data.ok_or("csv data is required")?;
     let (card_ids, text_overflow) = cards::build_card_xobjects(&mut doc, csv_data, opts, &embedded_fonts, &layout, &bg_form_ids)?;
+    finalize_font_subsets(&mut doc, &embedded_fonts, &card_ids)?;
 
     for chunk in card_ids.chunks(layout.cards_per_page) {
         let mut operations = Vec::new();
@@ -3249,23 +3255,69 @@ mod tests {
     fn diacritics_are_written_as_font_glyph_ids() {
         // Render a word with Romanian diacritics and confirm the content stream
         // writes 2-byte glyph IDs (Identity-H), not raw UTF-8 bytes — the latter
-        // is what made diacritics garble under the old simple WinAnsi font.
+        // is what made diacritics garble under the old simple WinAnsi font. The
+        // IDs are those of the embedded *subset*, so they are read back through the
+        // font's own ToUnicode map, the way a viewer's copy-and-paste does.
         let opts = Options { font_sizes: vec![9.0], text_y_mm: vec![10.0], ..Options::default() };
         let out = generate_pdf(Some("mușchi\n"), BACKGROUND_PDF, None, &opts).expect("generation should succeed");
 
         let ops = first_card_operations(&out.pdf);
         let tj = ops.iter().find(|op| op.operator == "Tj").expect("a Tj text op");
         let Object::String(bytes, _) = &tj.operands[0] else { panic!("Tj operand should be a string") };
+        assert_eq!(bytes.len(), "mușchi".chars().count() * 2, "two bytes per glyph");
 
-        let face = ttf_parser::Face::parse(MONTSERRAT_BOLD_TTF, 0).unwrap();
-        let mut expected = Vec::new();
-        for ch in "mușchi".chars() {
-            let gid = face.glyph_index(ch).expect("Montserrat covers this char").0;
-            assert_ne!(gid, 0, "{ch} must be a real glyph");
-            expected.push((gid >> 8) as u8);
-            expected.push((gid & 0xff) as u8);
+        let doc = Document::load_mem(&out.pdf).unwrap();
+        let type0 = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .find(|d| d.get(b"Subtype").and_then(|o| o.as_name()).is_ok_and(|n| n == b"Type0"))
+            .expect("an embedded Type0 font");
+        let tu = doc.get_object(type0.get(b"ToUnicode").unwrap().as_reference().unwrap()).unwrap();
+        let cmap = String::from_utf8(tu.as_stream().unwrap().decompressed_content().unwrap()).unwrap();
+        let mut map = std::collections::HashMap::new();
+        for line in cmap.lines().filter(|l| l.starts_with('<') && l.matches('<').count() == 2) {
+            let mut parts = line.split(['<', '>']).filter(|p| !p.trim().is_empty());
+            let cid = u16::from_str_radix(parts.next().unwrap(), 16).unwrap();
+            let cp = u32::from_str_radix(parts.next().unwrap(), 16).unwrap();
+            map.insert(cid, char::from_u32(cp).unwrap());
         }
-        assert_eq!(bytes, &expected, "text must be encoded as big-endian glyph ids");
+        let text: String = bytes
+            .chunks(2)
+            .map(|p| {
+                let cid = (u16::from(p[0]) << 8) | u16::from(p[1]);
+                assert_ne!(cid, 0, "no glyph may fall to .notdef");
+                map[&cid]
+            })
+            .collect();
+        assert_eq!(text, "mușchi");
+    }
+
+    #[test]
+    fn a_cff_otf_font_is_embedded_as_a_subset_and_the_pdf_is_1_6() {
+        let otf = include_bytes!("../assets/fonts/test/NimbusSans-Regular.otf");
+        let opts = Options {
+            font_sizes: vec![9.0],
+            text_y_mm: vec![5.0],
+            font_data: vec![otf.to_vec()],
+            text_colors: vec![parse_color_or_none("#FF0000").unwrap().unwrap()],
+            ..Options::default()
+        };
+        let out = generate_pdf(Some("mușchi\nțară\n"), BACKGROUND_PDF, None, &opts).expect("generation should succeed");
+        if let Ok(dir) = std::env::var("PDFCODES_DUMP_DIR") {
+            std::fs::write(format!("{dir}/cff-codes.pdf"), &out.pdf).unwrap();
+        }
+        assert!(out.pdf.starts_with(b"%PDF-1.6"), "FontFile3 /OpenType needs PDF 1.6");
+        let doc = Document::load_mem(&out.pdf).unwrap();
+        let file = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .find_map(|d| d.get(b"FontFile3").ok())
+            .expect("a FontFile3 font program");
+        let bytes = doc.get_object(file.as_reference().unwrap()).unwrap().as_stream().unwrap().decompressed_content().unwrap();
+        assert_eq!(&bytes[..4], b"OTTO");
+        assert!(bytes.len() < otf.len() / 2, "only the used glyphs are embedded");
     }
 
     #[test]

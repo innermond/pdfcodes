@@ -2,6 +2,7 @@
 // registration and the screenshot path's inline @font-face, both of which
 // sniff the format. The generator never sees them; Rust falls back to its own
 // embedded TTF copy (src/assets/fonts/Montserrat-Bold.ttf via src/fonts.rs).
+import { inspectFont, REJECTION_MESSAGES } from './fontInspect'
 import montserratBoldUrl from '../assets/fonts/Montserrat-Bold.woff2?url'
 
 export interface LoadedFont {
@@ -97,6 +98,8 @@ export function syncDocumentFonts(inUse: LoadedFont[]): void {
 // font-family name to use in SVG `font-family`.
 export async function loadFontFile(file: File): Promise<LoadedFont> {
   const buffer = await file.arrayBuffer()
+  const verdict = inspectFont(new Uint8Array(buffer))
+  if (!verdict.ok) throw new Error(`${file.name}: ${REJECTION_MESSAGES[verdict.reason!]}`)
   return loadFontBytes(buffer, file.name)
 }
 

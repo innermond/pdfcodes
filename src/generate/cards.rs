@@ -7,7 +7,7 @@ use crate::barcode::Symbology;
 use crate::blend::BlendMode;
 use crate::code_kind::CodeKind;
 use crate::color::TextColor;
-use crate::fonts::{EmbeddedFont, encode_text_gids};
+use crate::fonts::{EmbeddedFont, encode_text_gids_for};
 use crate::generate::barcode::{barcode_bits, barcode_rect_operations, MIN_NARROW_BAR_MM};
 use crate::generate::qr::{code_payload, qr_matrix_bits, qr_rect_operations};
 use crate::geometry::{apply_matrix, region_contains_outline, word_transform, CardLayout, GlyphOutline, MM};
@@ -1226,7 +1226,7 @@ pub(crate) fn build_card_xobjects(
             push_fill_color(&mut operations, color);
             // The Type0 font uses Identity-H, so text is written as 2-byte glyph
             // IDs (not UTF-8 bytes) — this is what makes diacritics render right.
-            let gid_text = encode_text_gids(&ef.face, &text);
+            let gid_text = encode_text_gids_for(ef, &text);
             operations.push(Operation::new("BT", vec![]));
             operations.push(Operation::new("Tf", vec![Object::Name(ef.resource_name.clone()), Object::Real(font_size)]));
             operations.push(Operation::new("Tc", vec![Object::Real(char_spacing)])); // character spacing
@@ -1372,9 +1372,7 @@ mod tests {
     static FONT: &[u8] = include_bytes!("../assets/fonts/Montserrat-Bold.ttf");
 
     fn font() -> EmbeddedFont<'static> {
-        let face = Face::parse(FONT, 0).unwrap();
-        let units_per_em = face.units_per_em() as i32;
-        EmbeddedFont { face, units_per_em, font_id: (1, 0), resource_name: b"F1".to_vec() }
+        EmbeddedFont::detached(FONT, (1, 0), b"F1")
     }
 
     fn centered_fit(configured_fs: f32) -> WordFit<'static> {
