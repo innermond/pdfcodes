@@ -35,6 +35,7 @@ import { serializeRows, describeDelimiter, isRaggedRowsWarning, keptRows, rowsTo
 import { solidColorBackground } from './lib/solidColorBackground'
 import type { PdfBackground } from './lib/pdfBackground'
 import { computeContourInteriorMaskPath } from './lib/contourInteriorMask'
+import { needsPngConversion, sniffBrowserRaster } from './lib/imageSniff'
 import { ColorSampleContext, imageUrlToCanvas, previewPointToBackgroundFrac, sampleCanvasColorAt } from './lib/colorSample'
 import { cmykToRgb, colorToCss, contrastColor, parseCmyk } from './lib/cmyk'
 import { randomWordFittingWidth } from './lib/randomWords'
@@ -232,7 +233,9 @@ const GENERATE_PASSWORD = import.meta.env.VITE_GENERATE_PASSWORD as string | und
 // URL-encoded and appended, so the value must end with the query/path that
 // receives it, e.g. `/image-proxy?url=` (Laravel) or `http://localhost:8000/proxy.php?url=`
 // (local PHP during dev). If unset, remote-URL background fetching is disabled.
-const IMAGE_PROXY = import.meta.env.VITE_IMAGE_PROXY as string | undefined
+const ENV_IMAGE_PROXY = import.meta.env.VITE_IMAGE_PROXY as string | undefined
+// Set from the `imageProxy` prop (the Laravel host), else the build-time env; read by `fetchProxiedFile`.
+let IMAGE_PROXY: string | undefined = ENV_IMAGE_PROXY
 // Assumed print density used to deduce a physical target size for raster
 // backgrounds (PNG/JPEG carry no reliable physical size). 150 dpi is the
 // minimum for a decent print (300 is ideal); override at build time with
@@ -816,7 +819,9 @@ function downloadSymbolFailureCsv(rows: string[]) {
   sharedDownloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'coduri-necodificabile.csv')
 }
 
-export default function App({ lightMode, preset, cutModel, assetPool }: { lightMode?: boolean; preset?: HostPreset; cutModel?: HostPreset; assetPool?: AssetPoolEndpoints } = {}) {
+export default function App({ lightMode, preset, cutModel, assetPool, imageProxy }: { lightMode?: boolean; preset?: HostPreset; cutModel?: HostPreset; assetPool?: AssetPoolEndpoints; imageProxy?: string } = {}) {
+  // The host's proxy wins over the build-time one; `fetchProxiedFile` is module-level, so it reads this variable.
+  IMAGE_PROXY = imageProxy ?? ENV_IMAGE_PROXY
   const [theme, toggleTheme] = useTheme(lightMode ?? ENV_LIGHT_MODE)
   const [step, setStep] = useState<WizardStepId>('fundal')
   const stepIndex = WIZARD_STEPS.findIndex((s) => s.id === step)
@@ -3016,12 +3021,17 @@ export default function App({ lightMode, preset, cutModel, assetPool }: { lightM
           }
           // SVG is text with no magic number, so it gets a prolog-aware sniff instead.
           if (looksLikeSvg(head)) return { type: 'image/svg+xml', fallbackName: 'fundal.svg' }
-          return null
+          // WebP / GIF / AVIF / BMP: what most image CDNs serve, often under a URL with no extension.
+          const other = sniffBrowserRaster(head)
+          return other ? { type: other.type, fallbackName: `fundal.${other.ext}` } : null
         },
         rejectMessage: m.errors_only_images_accepted(),
         httpMessage: (status) => m.errors_image_download({ status }),
       })
-      handleGenBgImageChange(file)
+      // The generator reads PNG and JPEG only, so anything else the browser decoded becomes a PNG.
+      handleGenBgImageChange(
+        needsPngConversion(file.type) ? await blobToPngFile(file, file.name.replace(/\.[a-z0-9]{2,5}$/i, '') + '.png') : file,
+      )
     } catch (err) {
       setBackgroundError(err instanceof Error ? err.message : String(err))
       setGenBgImageFile(null)
@@ -3320,12 +3330,15 @@ export default function App({ lightMode, preset, cutModel, assetPool }: { lightM
           if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
             return { type: 'image/jpeg', fallbackName: 'contur.jpg' }
           }
-          return null
+          const other = sniffBrowserRaster(head)
+          return other ? { type: other.type, fallbackName: `contur.${other.ext}` } : null
         },
         rejectMessage: m.errors_only_files_accepted(),
         httpMessage: (status) => m.errors_file_download({ status }),
       })
-      handleContourFileChange(file)
+      handleContourFileChange(
+        needsPngConversion(file.type) ? await blobToPngFile(file, file.name.replace(/\.[a-z0-9]{2,5}$/i, '') + '.png') : file,
+      )
     } catch (err) {
       setContourBackgroundError(err instanceof Error ? err.message : String(err))
     } finally {

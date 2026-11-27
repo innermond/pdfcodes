@@ -129,14 +129,29 @@ if (strlen($body) > MAX_BYTES) {
     fail(413, 'Image is too large.');
 }
 
-// Validate the bytes are actually PNG, JPEG or SVG (matches the client-side check).
-$head = substr($body, 0, 4);
-$isPng = $head === "\x89PNG";
-$isJpeg = strlen($body) >= 3 && substr($body, 0, 3) === "\xFF\xD8\xFF";
-$isSvg = !$isPng && !$isJpeg && looks_like_svg($body);
-if (!$isPng && !$isJpeg && !$isSvg) {
-    fail(415, 'Only PNG, JPEG or SVG images are allowed.');
+// Validate the bytes are an image the client accepts, whatever the URL or content-type say.
+$type = null;
+if (str_starts_with($body, "\x89PNG")) {
+    $type = 'image/png';
+} elseif (str_starts_with($body, "\xFF\xD8\xFF")) {
+    $type = 'image/jpeg';
+} elseif (strlen($body) >= 12 && str_starts_with($body, 'RIFF') && substr($body, 8, 4) === 'WEBP') {
+    $type = 'image/webp';
+} elseif (str_starts_with($body, 'GIF87a') || str_starts_with($body, 'GIF89a')) {
+    $type = 'image/gif';
+} elseif (strlen($body) >= 12 && substr($body, 4, 4) === 'ftyp' && in_array(substr($body, 8, 4), ['avif', 'avis'], true)) {
+    $type = 'image/avif';
+} elseif (str_starts_with($body, 'BM')) {
+    $type = 'image/bmp';
+} elseif (str_starts_with($body, '%PDF-')) {
+    $type = 'application/pdf';
+} elseif (looks_like_svg($body)) {
+    $type = 'image/svg+xml';
 }
+if ($type === null) {
+    fail(415, 'Only PNG, JPEG, WebP, GIF, AVIF, BMP, SVG or PDF files are allowed.');
+}
+$isSvg = $type === 'image/svg+xml';
 
 header('X-Content-Type-Options: nosniff');
 if ($isSvg) {
@@ -145,6 +160,6 @@ if ($isSvg) {
     // render it in this origin — the CSP keeps any scripts from running there.
     header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'");
 }
-header('Content-Type: ' . ($isPng ? 'image/png' : ($isJpeg ? 'image/jpeg' : 'image/svg+xml')));
+header('Content-Type: ' . $type);
 header('Content-Length: ' . strlen($body));
 echo $body;
