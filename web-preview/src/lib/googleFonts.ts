@@ -1,5 +1,10 @@
 import { loadFontBytes, type LoadedFont } from './fonts'
 import { m } from '../paraglide/messages'
+import { FONTS_PAGE_SIZE, type FontCategory } from '@shared/fontCategories'
+import type { FontSearchPage } from '@shared/FontSearchBox'
+
+// The picker's shared constants live with the search box in ui-common.
+export { PREVIEW_SAMPLE, googleFontsCss2Url } from '@shared/fontCategories'
 
 export type GoogleFontStyle = 'regular' | '700' | 'italic' | '700italic'
 
@@ -30,14 +35,18 @@ function loadManifest(): Promise<Manifest> {
   return manifestPromise
 }
 
-// Return up to `limit` family names matching `query` (case-insensitive
-// substring match), sorted alphabetically.
-export async function searchGoogleFonts(query: string, limit = 20): Promise<string[]> {
+// Up to `limit` family names matching `query` (case-insensitive substring) in
+// `category`, plus whether more matched. Alphabetical, as the manifest is.
+export async function searchGoogleFonts(
+  query: string,
+  limit: number = FONTS_PAGE_SIZE,
+  category: FontCategory | null = null,
+): Promise<FontSearchPage> {
   const manifest = await loadManifest()
   const q = query.trim().toLowerCase()
-  const names = Object.keys(manifest)
-  if (!q) return names.slice(0, limit)
-  return names.filter((name) => name.toLowerCase().includes(q)).slice(0, limit)
+  const names = Object.keys(manifest).filter((n) => !category || manifest[n].category === category)
+  const matches = q ? names.filter((n) => n.toLowerCase().includes(q)) : names
+  return { names: matches.slice(0, limit), hasMore: matches.length > limit }
 }
 
 // Return the styles available for `family` (always includes "regular" for
@@ -56,20 +65,6 @@ export async function stylesForFamily(family: string): Promise<GoogleFontStyle[]
 export async function familySupportsLatinExt(family: string): Promise<boolean> {
   const manifest = await loadManifest()
   return manifest[family]?.latinExt === true
-}
-
-// Fixed sample shown for each font in the picker preview.
-export const PREVIEW_SAMPLE = 'Qarg09!'
-
-// Build a Google Fonts CSS2 stylesheet URL that loads `families` (regular/400)
-// subsetted to just the glyphs in `text`, so only a few KB download per font.
-// Returns '' for an empty list. The fonts register under their real family
-// names, so the picker can render the sample via `font-family: "<family>"`.
-export function googleFontsCss2Url(families: string[], text: string = PREVIEW_SAMPLE): string {
-  const unique = Array.from(new Set(families.filter((f) => f.trim() !== '')))
-  if (unique.length === 0) return ''
-  const params = unique.map((f) => `family=${encodeURIComponent(f)}`).join('&')
-  return `https://fonts.googleapis.com/css2?${params}&text=${encodeURIComponent(text)}&display=swap`
 }
 
 const fontCache = new Map<string, Promise<LoadedFont>>()

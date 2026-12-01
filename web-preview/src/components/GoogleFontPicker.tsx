@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
-import { SelectField, TextField } from './fields'
+import { useEffect, useId, useState } from 'react'
+import { FontSearchBox } from '@shared/FontSearchBox'
+import { SelectField } from './fields'
 import {
   fetchGoogleFont,
   familySupportsLatinExt,
-  googleFontsCss2Url,
   PREVIEW_SAMPLE,
   searchGoogleFonts,
   stylesForFamily,
@@ -30,77 +30,13 @@ export function GoogleFontPicker({
   value: GoogleFontSelection | null
   onChange: (selection: GoogleFontSelection | null, font: LoadedFont | null) => void
 }) {
-  const [query, setQuery] = useState(value?.family ?? '')
-  const [matches, setMatches] = useState<string[]>([])
   const [styles, setStyles] = useState<GoogleFontStyle[]>([])
   const [loading, setLoading] = useState(false)
+  const inputId = useId()
   const [error, setError] = useState<string | null>(null)
   // False when the selected family can't render Romanian diacritics (no
   // latin-ext subset). Defaults true so unknown fonts don't warn.
   const [latinExtOk, setLatinExtOk] = useState(true)
-  const latestQuery = useRef(query)
-  const previewLinkRef = useRef<HTMLLinkElement | null>(null)
-  const listRef = useRef<HTMLUListElement>(null)
-  // Result families that have scrolled into view; only these get preview fonts
-  // requested, so we don't fetch samples for results the user can't see.
-  const [visibleFamilies, setVisibleFamilies] = useState<string[]>([])
-
-  // Watch which result items are visible in the (scrollable) dropdown and
-  // accumulate their families. Re-created whenever the result list changes;
-  // initially-visible items fire immediately on observe.
-  useEffect(() => {
-    const root = listRef.current
-    if (!root) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const seen = entries
-          .filter((e) => e.isIntersecting)
-          .map((e) => (e.target as HTMLElement).dataset.family)
-          .filter((f): f is string => !!f)
-        if (seen.length > 0) {
-          // Capped, most recent last, so the preview stylesheet URL and its
-          // @font-face rules don't grow with every row ever scrolled past.
-          const fresh = new Set(seen)
-          setVisibleFamilies((prev) => [...prev.filter((f) => !fresh.has(f)), ...fresh].slice(-60))
-        }
-      },
-      { root },
-    )
-    root.querySelectorAll<HTMLElement>('li[data-family]').forEach((li) => observer.observe(li))
-    return () => observer.disconnect()
-  }, [matches])
-
-  // Load tiny, glyph-subsetted preview webfonts for the *visible* result
-  // families (plus the selected one) via the Google Fonts CSS2 API, so each
-  // result can be rendered in its own typeface. Google's response only declares
-  // @font-face; the browser fetches the woff2 binaries lazily when first used,
-  // so scoping the link to visible families means only those download. A single
-  // <link> is reused and its href updated as families become visible; if it
-  // fails to load the samples just fall back to the default font.
-  useEffect(() => {
-    const families = [value?.family, ...visibleFamilies.filter((f) => matches.includes(f))].filter(
-      (f): f is string => !!f,
-    )
-    const href = googleFontsCss2Url(families)
-    if (!href) return
-    let link = previewLinkRef.current
-    if (!link) {
-      link = document.createElement('link')
-      link.rel = 'stylesheet'
-      document.head.appendChild(link)
-      previewLinkRef.current = link
-    }
-    if (link.href !== href) link.href = href
-  }, [visibleFamilies, matches, value?.family])
-
-  // Remove the preview stylesheet when the picker unmounts.
-  useEffect(() => {
-    return () => {
-      previewLinkRef.current?.remove()
-      previewLinkRef.current = null
-    }
-  }, [])
-
   // Load the styles available for the currently selected family.
   useEffect(() => {
     if (!value?.family) return
@@ -146,32 +82,12 @@ export function GoogleFontPicker({
     }
   }
 
-  function handleQueryChange(next: string) {
-    setQuery(next)
-    latestQuery.current = next
-    if (!next.trim() || next === value?.family) {
-      setMatches([])
-      return
-    }
-    searchGoogleFonts(next).then((names) => {
-      if (latestQuery.current === next) setMatches(names)
-    })
-  }
-
-  function selectFamily(family: string) {
-    setQuery(family)
-    setMatches([])
-    void apply(family, value?.style ?? 'regular')
-  }
-
   function selectStyle(style: GoogleFontStyle) {
     if (!value?.family) return
     void apply(value.family, style)
   }
 
   function clear() {
-    setQuery('')
-    setMatches([])
     setStyles([])
     setError(null)
     onChange(null, null)
@@ -179,26 +95,25 @@ export function GoogleFontPicker({
 
   return (
     <div className="flex flex-col gap-inner">
-      <div className="relative">
-        <TextField label={m.fonts_google_font_label()} value={query} onChange={handleQueryChange} placeholder={m.fonts_search_placeholder()} />
-        {matches.length > 0 && (
-          <ul ref={listRef} className="absolute z-10 mt-tight max-h-48 w-full overflow-auto rounded border border-gray-300 bg-white text-label shadow-lg dark:border-gray-600 dark:bg-gray-800">
-            {matches.map((name) => (
-              <li key={name} data-family={name}>
-                <button
-                  type="button"
-                  onClick={() => selectFamily(name)}
-                  className="flex w-full flex-col gap-0.5 px-2 py-1 text-left hover:bg-blue-50 dark:hover:bg-gray-700"
-                >
-                  <span className="text-hint text-gray-500 dark:text-gray-400">{name}</span>
-                  <span className="text-title leading-tight text-gray-900 dark:text-gray-100" style={{ fontFamily: `"${name}", sans-serif` }}>
-                    {PREVIEW_SAMPLE}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+      <div className="flex min-w-0 flex-col gap-tight text-label text-gray-700 dark:text-gray-300">
+        <label htmlFor={inputId}>{m.fonts_google_font_label()}</label>
+        <FontSearchBox
+          inputId={inputId}
+          search={searchGoogleFonts}
+          onSelect={(family) => void apply(family, value?.style ?? 'regular')}
+          selectedFamily={value?.family}
+          placeholder={value?.family ?? m.fonts_search_placeholder()}
+          labels={{
+            all: m.fonts_category_all(),
+            categories: {
+              'sans-serif': m.fonts_category_sans_serif(),
+              serif: m.fonts_category_serif(),
+              handwriting: m.fonts_category_handwriting(),
+              display: m.fonts_category_display(),
+              monospace: m.fonts_category_monospace(),
+            },
+          }}
+        />
       </div>
 
       {value?.family && (
